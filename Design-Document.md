@@ -270,6 +270,25 @@ erDiagram
     }
 ```
 
+The proposed relational model uses stable IDs and gives every physical copy its own lifecycle. The prototype stores catalog metadata directly on each copy. Separating shared catalog metadata from copy-level policy allows a model to have multiple copies with independent barcodes, branches, and conditions.
+| Entity | Key fields and relationships |
+| --- | --- |
+| **Branch** | `branchId` (PK), `name`, `pickupLocation`, `timeZone`, `openHoursCalendar` |
+| **Tool catalog item** | `catalogItemId` (PK), `name`, `model`, `category`, `description`, `safetyUrl`, `safetyNote`, `popularityRank` |
+| **Tool copy** | `copyId` (PK), `barcode` (UK), `catalogItemId` (FK), `branchId` (FK), `loanDays`, `lateFeeRateCents`, `replacementValueCents`, `acquisitionSource`, `donationInspected`, `condition`, `status`, `notes`, `needsAudit`, `version` |
+| **Patron** | `patronId` (PK), `cardNumber` (UK), `holdLimit`, `holdIntervalDays`, `blocked`, `blockReason`, `version` |
+| **Waiver version** | `version` (PK), `textOrDocRef`, `effectiveAt` |
+| **Waiver acceptance** | `acceptanceId` (PK), `patronId` (FK), `waiverVersion` (FK), `electronicSignature`, `signedAt`, `evidenceUri` |
+| **Hold** | `holdId` (PK), `holdReference` (UK), `patronId` (FK), `copyId` (FK), `pickupBranchId` (FK), `createdAt`, `expiresAt`, `extendedAt`, `status` |
+| **Loan** | `loanId` (PK), `patronId` (FK), `copyId` (FK), `holdId` (FK), `checkoutBranchId` (FK), `checkoutStaffId`, `waiverAcceptanceId` (FK), `checkedOutAt`, `dueAt`, `loanDaysSnapshot`, `rateSnapshotCents`, `replacementValueSnapshotCents`, `returnedAt`, `status` |
+| **Fee** | `feeId` (PK), `loanId` (FK), `feeType`, `amountCents`, `assessedAt` |
+| **Incident** | `incidentId` (PK), `loanId` (FK), `condition`, `notes`, `recordedByStaffId`, `resolved`, `resolvedAt`, `resolutionNotes` |
+| **Inventory review** | `reviewId` (PK), `copyId` (FK), `flagNotes`, `createdByStaffId`, `resolvedByStaffId`, `resolvedAt`, `resolutionNotes` |
+| **Staff Audit** | `eventId` (PK), `staffId`, `action`, `targetType`, `targetId`, `reason`, `createdAt` |
+| **Notification outbox entry** | `outboxId` (PK), `holdId` (FK), `noticeType`, `deliveryState`, `attemptCount`, `nextAttemptAt`, `providerRef` |
+
+*Note: Staff/Clerk IDs come from the external Staff identity provider from the pre-existing library system, detailed in the component diagram above*
+
 ### External Read-Only Data (County Library Card API)
 Queried on patron lookup, hold placement, and checkout; never authoritative in local storage:
 - `cardNumber`, `valid` (card standing), `name`, `email`, `phone`, `address` 
@@ -281,237 +300,21 @@ Queried on patron lookup, hold placement, and checkout; never authoritative in l
 4. **Reliable Hold-Expiration Emails:** `NOTIFICATION_OUTBOX` (`deliveryState`, `attemptCount`, `nextAttemptAt`, `providerRef`) lets the system expire a hold and free up the tool right away, while email retries and dead-letter handling run in the background without blocking inventory.
 
 ## Interfaces
-*These operations define the application and integration boundaries between the UI, core circulation logic, and external county services. The prototype calls browser functions directly. URL and provider contracts can be finalized during implementation.*
-```markdown
-### 1. searchCatalog()
+*These operations define the application and integration boundaries between the UI, core circulation logic, and external county services. The prototype calls browser functions directly; URL and provider contracts can be finalized during implementation.*
 
-```fsharp
-type CatalogQuery = {
-    SearchText: string option
-    Category: string option
-    BranchId: BranchId option
-    AvailableOnly: bool
-}
-
-type CatalogEntry = {
-    CatalogItemId: string
-    Name: string
-    BranchId: BranchId
-    AvailableCopies: int
-    LoanDays: int
-    SafetyUrl: string option
-    SafetyNote: string option
-    ExpectedReturnAt: DateTime option
-}
-
-searchCatalog(query: CatalogQuery) -> CatalogEntry list
-
-```
-
-| Field | Details |
+| Interface | Inputs and results |
 | --- | --- |
-| **Purpose** | Searches tool availability by branch and returns catalog item details, copy availability, lending periods, and safety guidance |
-| **Requires** | Valid filter parameters; copy `loanDays` within `1..14` |
-| **Outcomes** | Returns matching `TOOL_CATALOG_ITEM` entries and branch copy availability snapshots |
-| **Guarantees** | Excludes card/contact data, verification details, waiver evidence, and secret hold references from public responses |
-| **Notes** | Served over a responsive website rather than a native mobile app; tool categorization is assigned manually by staff; `CatalogItemId` groups physical copies sharing catalog metadata |
+| **Public catalog** | Search text, category, branch, and availability filters return matching catalog items and copy availability. Copy details include loan duration, safety resources, and the expected return date when checked out. |
+| **Public hold placement** | Copy identifier and county card number return a hold reference, pickup branch, and deadline. A stale availability result returns a conflict with the current copy status. |
+| **Public hold lookup and extension** | Hold reference returns minimal pickup details, status, deadline, and extension eligibility. An accepted extension returns the updated deadline. |
+| **Staff verification and waiver** | Authorized patron lookup returns account standing and tool history. Staff record ID and age verification and an override reason when applicable. The waiver service returns acceptance evidence for the exact version presented. |
+| **Staff checkout** | Verified patron, selected copy barcodes, and a unique request ID produce a receipt with one due date per copy. Revalidate eligibility, waiver, limits, and copy state before committing. |
+| **Staff return and loss** | Barcode lookup previews the active loan and late fee. Confirmation submits condition and notes and returns the committed assessment and copy status. A loss action records the incident and tool borrowing block. |
+| **Staff inventory and patron administration** | Authorized staff create or update copy records, resolve audit flags, retire copies, and manage restrictions or loss resolution. Reject stale edits and return the current record for review. |
+| **Card, waiver, and notification adapters** | Card lookup validates a supplied card and retrieves authorized patron details. The waiver adapter archives signed evidence and returns its reference. The notification adapter submits an expiration email using an outbox identifier for deduplication where supported. |
 
-### 2. placeHold()
+Use the established screens as interaction references. [Wireframes](https://www.google.com/search?q=Page-Wireframes.md) · [UX flow](UX-Flow.md)
 
-```fsharp
-type HoldResult =
-    | Placed(holdId: HoldId, holdReference: string, pickupBranchId: BranchId, expiresAt: DateTime)
-    | Conflict(currentStatus: CopyStatus)
-    | Rejected(reason: HoldRejectionReason)
-
-placeHold(cardNumber: CardNumber, copyId: CopyId) -> HoldResult
-
-```
-
-| Field | Details |
-| --- | --- |
-| **Purpose** | Reserves a specific barcoded tool copy for a patron at its recorded branch for 24 hours |
-| **Requires** | Valid county card; patron not blocked (`PATRON.blocked = false`), no open/unresolved lost loan (`LOAN.status <> 'Lost'` / unresolved `INCIDENT`), and no active overdue loan; copy status `Available` and condition not `Damaged` or `Broken`; active hold count `< PATRON.holdLimit`; no prior hold within `PATRON.holdIntervalDays`; `expiresAt = createdAt + 24h` |
-| **Outcomes** | *Placed*: Creates an `Active` `HOLD` with a `pickupBranchId` snapshot and transitions the `TOOL_COPY` to `On hold` |
-|  | *Conflict*: Copy state or availability changed concurrently and is no longer `Available` |
-|  | *Rejected*: Patron quota, cooldown interval, block/loss/overdue status, or copy eligibility failed |
-| **Guarantees** | Executed inside an ACID transaction with row-level/conditional locking; `HOLD.pickupBranchId` matches `TOOL_COPY.branchId`; `holdReference` uses strong randomness and is excluded from logs/analytics |
-| **Notes** | Patron-specific `holdLimit` defaults to 5 and `holdIntervalDays` defaults to 0 days unless adjusted |
-
-### 3. lookupOrExtendHold()
-
-```fsharp
-type HoldView = {
-    HoldReference: string
-    PickupBranchId: BranchId
-    Status: HoldStatus
-    ExpiresAt: DateTime
-    CanExtend: bool
-}
-
-type ExtensionResult =
-    | Extended(newExpiresAt: DateTime)
-    | Rejected(reason: ExtensionReason)
-
-lookupHold(holdReference: string) -> HoldView option
-extendHold(holdReference: string) -> ExtensionResult
-
-```
-
-| Field | Details |
-| --- | --- |
-| **Purpose** | Looks up minimal hold status/pickup details and grants one 24-hour extension on eligible active holds |
-| **Requires** | Valid `holdReference` (throttled lookup); if `expiresAt <= now`, treats hold as expired; for extension, hold is `Active`, `extendedAt` is `None`, `expiresAt > now`, patron has no borrowing block or unresolved loss, and catalog `popularityRank` is `None` or `> 20` |
-| **Outcomes** | *lookupHold*: Returns minimal pickup details, current status, expiration deadline, and extension eligibility |
-|  | *Extended*: Adds 24 hours (`<= 48h` total from creation) and records `extendedAt` |
-|  | *Rejected*: Hold expired, already extended, top-20 excluded, or patron is blocked/has unresolved loss |
-| **Guarantees** | Atomic status- and deadline-guarded update (`WHERE status = 'Active' AND expiresAt > now()`) prevents races with hold expiration |
-| **Notes** | Evaluates the latest published popularity ranking at extension time |
-
-### 4. verifyPatronAndWaiver()
-
-```fsharp
-type VerificationInput = {
-    CardNumber: CardNumber
-    StaffId: StaffId
-    PhotoIdVerified: bool
-    AgeVerified: bool
-    OverrideReason: string option
-    WaiverVersion: string
-    ElectronicSignature: string
-}
-
-type VerificationRecord = {
-    PatronId: PatronId
-    CardNumber: CardNumber
-    CardValid: bool
-    AcceptanceId: AcceptanceId
-    EvidenceUri: string
-    AuditEventId: AuditEventId option
-}
-
-verifyPatronAndWaiver(input: VerificationInput) -> Result<VerificationRecord, VerificationError>
-
-```
-
-| Field | Details |
-| --- | --- |
-| **Purpose** | Validates patron card standing, records age/photo-ID verification or override, and archives waiver acceptance |
-| **Requires** | Authenticated staff session (`Clerk` or `SeniorClerk`); valid county card; patron aged 18+ (`AgeVerified = true`); `PhotoIdVerified = true` or non-empty `OverrideReason` with `StaffId`; waiver matches current `WAIVER_VERSION` |
-| **Outcomes** | *Ok*: Persists immutable `WAIVER_ACCEPTANCE` with `evidenceUri` and logs `STAFF_AUDIT_EVENT` (including `IdOverride` when photo ID is bypassed) |
-|  | *Error*: Card invalid/unavailable, waiver storage write failed, or verification/override requirements unmet |
-| **Guarantees** | Never stores raw photo ID images or ID numbers; fails closed on waiver/cloud storage errors using idempotent request handling; logs staff action with actor, timestamp, and target IDs |
-| **Notes** | A signed `WAIVER_ACCEPTANCE` covers future loans until a new `WAIVER_VERSION` is required |
-
-### 5. checkoutTools()
-
-```fsharp
-type CheckoutReceipt = {
-    RequestId: string
-    PatronId: PatronId
-    CardNumber: CardNumber
-    CheckoutBranchId: BranchId
-    LoanIds: LoanId list
-    DueDates: (CopyId * DateTime) list
-}
-
-checkoutTools(requestId: string, cardNumber: CardNumber, checkoutBranchId: BranchId, copyIds: CopyId list) -> Result<CheckoutReceipt, CheckoutError>
-
-```
-
-| Field | Details |
-| --- | --- |
-| **Purpose** | Checks out one or more tool copies to a verified patron and converts matching active holds |
-| **Requires** | Authenticated staff session (`Clerk` or `SeniorClerk`); unique `requestId`; valid county card; patron aged 18+; photo ID verified or documented `IdOverride`; current `WAIVER_ACCEPTANCE`; no borrowing block (`PATRON.blocked = false`), open/unresolved loss, or active overdue loan; `activeLoans + count(copyIds) <= 5`; no duplicate `copyIds`; each copy eligible and either `Available` or `On hold` by this patron before deadline |
-| **Outcomes** | *Ok*: Creates `LOAN` records (`status = 'Open'`) with `loanDaysSnapshot`, `rateSnapshotCents`, `replacementValueSnapshotCents`, `checkoutBranchId`, `checkoutStaffId`, `waiverAcceptanceId`, and `dueAt` (`1..14` days); transitions copies to `Checked out`; transitions matching holds to `Picked up` |
-|  | *Error*: Eligibility/limit/waiver check failed, copy unavailable/conflicted, or transaction failed |
-| **Guarantees** | Commits all loan, hold, and copy state changes in a single ACID transaction with consistent lock ordering; replaying a committed `requestId` returns the original receipt; receipt issued only after commit; tool limits/blocks stay independent of book borrowing |
-| **Notes** | Supports both walk-in checkouts and hold conversions at pickup |
-
-### 6. processReturnOrLoss()
-
-```fsharp
-type ReturnCondition =
-    | Working
-    | Damaged
-    | Broken
-    | Lost
-
-type ReturnAssessment = {
-    LoanId: LoanId
-    CopyId: CopyId
-    LateFeeCents: int
-    LoanStatus: LoanStatus
-    CopyStatus: CopyStatus
-    BorrowingBlocked: bool
-}
-
-previewReturn(barcode: Barcode, asOf: DateTime) -> Result<ReturnAssessment, ReturnError>
-commitReturnOrLoss(requestId: string, loanId: LoanId, condition: ReturnCondition, notes: string option, staffId: StaffId) -> Result<ReturnAssessment, ReturnError>
-
-```
-
-| Field | Details |
-| --- | --- |
-| **Purpose** | Previews and commits tool returns, assesses late fees, or records an unreturned tool as lost |
-| **Requires** | Authenticated staff session (`Clerk` or `SeniorClerk`); unique `requestId` for commit; existing `Open` `LOAN` for the scanned barcode; non-empty `notes` when `condition` is `Damaged`, `Broken`, or `Lost`; `Lost` permitted only when `dueAt < now` |
-| **Outcomes** | *Ok*: Calculates `Late` `FEE` (`min(lateDays * rateSnapshotCents, 2000, replacementValueSnapshotCents)`) after the next-open-day closing grace period; sets `returnedAt` and `status = 'Returned'` or marks `status = 'Lost'`, records an unresolved `INCIDENT`, and blocks further tool borrowing |
-|  | *Error*: No matching `Open` loan, missing required notes, invalid loss timing, or persistence error |
-| **Guarantees** | Uses snapshotted `rateSnapshotCents` and `replacementValueSnapshotCents` from checkout; closes a loan and records each fee type at most once; supports idempotent replay via `requestId`; rejects unmatched scans without closing active loans; records actor, time, action, and IDs |
-| **Notes** | Next-open-day grace runs through closing on the next open day after `dueAt` using branch `openHoursCalendar` |
-
-### 7. administerInventoryAndPatron()
-
-```fsharp
-type AdminAction =
-    | UpsertCopy(copyId: CopyId, barcode: Barcode, expectedVersion: int)
-    | FlagAudit(copyId: CopyId, needsAudit: bool, notes: string, expectedVersion: int)
-    | RetireCopy(copyId: CopyId, notes: string, expectedVersion: int)
-    | UpdatePatronRestriction(patronId: PatronId, blocked: bool, reason: string option, holdLimit: int option, holdIntervalDays: int option, expectedVersion: int)
-    | ResolveLoss(loanId: LoanId, incidentId: IncidentId, nextCopyStatus: CopyStatus, notes: string, expectedVersion: int)
-
-administerInventoryAndPatron(action: AdminAction, staffId: StaffId) -> Result<AdminOutcome, AdminError>
-
-```
-
-| Field | Details |
-| --- | --- |
-| **Purpose** | Handles inventory intake/updates, audit flags/reviews, copy retirement, patron restrictions, and loss resolution |
-| **Requires** | Authenticated staff session and RBAC role check (`Clerk` vs. `SeniorClerk` for audit review/retirement/loss resolution); matching optimistic concurrency `version`; `donationInspected = true` for donated copies; non-empty `notes` for audit flags, retirement, and loss resolution; no manual status change while `On hold` or `Checked out`, and no `branchId` change while `On hold` |
-| **Outcomes** | *Ok*: Applies state or policy change, records `INVENTORY_REVIEW` or `INCIDENT` resolution as applicable, preserves historical records on retirement, and logs `STAFF_AUDIT_EVENT` |
-|  | *Error*: Stale edit `version` conflict, barcode collision, insufficient role permission, missing required notes/checks, or invariant violation |
-| **Guarantees** | Rejects stale edits with current state for review; enforces in-flight mutation locks, unresolved-loss locks, and history preservation |
-| **Notes** | Inventory classifications are assigned manually by staff |
-
-### 8. invokeCountyAdapters()
-
-```fsharp
-type CardLookupResult = {
-    CardNumber: CardNumber
-    Valid: bool
-    Name: string option
-    Email: string option
-    Phone: string option
-    Address: string option
-}
-
-lookupCard(cardNumber: CardNumber) -> Result<CardLookupResult, AdapterError>
-archiveWaiver(acceptanceId: AcceptanceId, payload: WaiverPayload) -> Result<EvidenceUri, AdapterError>
-sendExpirationNotice(outboxId: OutboxId, holdId: HoldId, recipientEmail: string, message: string) -> Result<DeliveryReceipt, AdapterError>
-
-```
-
-| Field | Details |
-| --- | --- |
-| **Purpose** | Isolates external County Library Card API lookups, waiver archival, and hold-expiration email delivery |
-| **Requires** | Valid external adapter configuration and identifiers; `outboxId` for deduplication where supported by the notification provider |
-| **Outcomes** | *Ok*: Returns card standing/contact fields, durable waiver archive URI (`evidenceUri`), or email submission/delivery status |
-|  | *Error*: Upstream timeout, HTTP 5xx, storage failure, or SMTP/API bounce/failure |
-| **Guarantees** | Card data is read-only and never authoritative in local storage; hold expiration commits `Expired` status, copy release, and `NOTIFICATION_OUTBOX` together, while retrying outbox notifications asynchronously with dead-letter fallback |
-| **Notes** | Reuses the county's existing card and notification systems rather than building standalone replacements |
-
-
-Use the established screens as interaction references. [Wireframes](Page-Wireframes.md) · [UX flow](UX-Flow.md)
 
 ## Invariants
 
@@ -524,8 +327,6 @@ Use the established screens as interaction references. [Wireframes](Page-Wirefra
 7. **Expiration Atomicity:** Expiration commits `HOLD.status = 'Expired'`, `TOOL_COPY.status = 'Available'`, and one `NOTIFICATION_OUTBOX` entry (`noticeType = 'HoldExpired'`, `deliveryState = 'Pending'`) together. A notification provider failure leaves the committed copy release in effect.
 
 Serialize state-changing operations on the relevant `PATRON`, `HOLD`, `LOAN`, and `TOOL_COPY` records inside an ACID database transaction. For batch checkout, lock copies in a consistent order and enforce uniqueness for open loans and active holds. Use `requestId` (and `outboxId` for outbound notices) to replay or deduplicate operations safely after ambiguous network failures
-
-Serialize state-changing operations on the relevant patron and copy records inside the database transaction. For batch checkout, lock copies in a consistent order and enforce uniqueness for open loans and active holds. Use request IDs to replay successful mutation results after ambiguous network failures.
 
 ## Failure Modes
 

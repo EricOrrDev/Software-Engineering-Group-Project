@@ -107,8 +107,6 @@ In the prototype, [app.js](prototype/dist/app.js) renders public screens and rou
 
 The data model separates **external authoritative records** (patron identity and standing from the County Library Card API) from **tool-library-owned state** (physical inventory, holds, loans, waivers, overrides, and notification outbox).
 
-> **Prototype vs. Production Note:** In the prototype (`prototype/dist/model.js` and `prototype/dist/seed_data.json`), catalog metadata and physical copy state are combined in a single `tools` collection keyed by `barcode`, and `patrons` embeds both Card API fields and local restrictions. For a multi-branch production system, `Branch`, `Tool` (catalog description/safety/rank), and `ToolCopy` (barcode, branch, condition, status) can be normalized if multiple identical copies share catalog metadata, or kept 1:1 per barcoded asset as shown below.
-
 ### Entity Relationship Diagram
 
 ```mermaid
@@ -313,7 +311,7 @@ Queried on patron lookup, hold placement, and checkout; never authoritative in l
 | **Staff inventory and patron administration** | Authorized staff create or update copy records, resolve audit flags, retire copies, and manage restrictions or loss resolution. Reject stale edits and return the current record for review. |
 | **Card, waiver, and notification adapters** | Card lookup validates a supplied card and retrieves authorized patron details. The waiver adapter archives signed evidence and returns its reference. The notification adapter submits an expiration email using an outbox identifier for deduplication where supported. |
 
-Use the established screens as interaction references. [Wireframes](https://www.google.com/search?q=Page-Wireframes.md) · [UX flow](UX-Flow.md)
+Use the established screens as interaction references. [Wireframes](Page-Wireframes.md) · [UX flow](UX-Flow.md)
 
 
 ## Invariants

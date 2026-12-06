@@ -268,7 +268,6 @@ erDiagram
     }
 ```
 
-The proposed relational model uses stable IDs and gives every physical copy its own lifecycle. The prototype stores catalog metadata directly on each copy. Separating shared catalog metadata from copy-level policy allows a model to have multiple copies with independent barcodes, branches, and conditions.
 | Entity | Key fields and relationships |
 | --- | --- |
 | **Branch** | `branchId` (PK), `name`, `pickupLocation`, `timeZone`, `openHoursCalendar` |

@@ -1,5 +1,11 @@
 # County Tool Lending Library Design
 
+## Team Members
+* Eric
+* Parker
+* Eames
+* Joseph
+
 ## Overview
 
 The county library is adding tool lending at a separate physical location, with room to add more tool branches. Patrons browse the public catalog and reserve a specific copy (referring an individual barcoded tool unit) for pickup. Clerks verify borrowers in person, check tools out, inspect returns, and maintain inventory. The system answers three operational questions for every copy: where it belongs, whether it can circulate, and who has it if it is on loan.
